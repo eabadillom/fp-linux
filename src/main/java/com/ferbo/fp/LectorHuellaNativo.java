@@ -9,6 +9,7 @@ import com.sun.jna.ptr.IntByReference;
 import com.sun.jna.ptr.NativeLongByReference;
 import com.sun.jna.ptr.PointerByReference;
 
+import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -41,6 +42,10 @@ public class LectorHuellaNativo implements AutoCloseable {
                 NativeLongByReference largo, PointerByReference error);
         Pointer fp_print_deserialize(byte[] datos, NativeLong largo, PointerByReference error);
         int fp_device_retry_quark();
+        Pointer fp_print_get_image(Pointer huella);
+        int fp_image_get_width(Pointer imagen);
+        int fp_image_get_height(Pointer imagen);
+        Pointer fp_image_get_data(Pointer imagen, NativeLongByReference largo);
     }
 
     public interface Progreso extends Callback {
@@ -73,6 +78,7 @@ public class LectorHuellaNativo implements AutoCloseable {
     private final Pointer contexto;
     private final Pointer lector;
     private final long segundosLimite;
+    private volatile Consumer<BufferedImage> alCapturar = imagen -> { };
 
     public LectorHuellaNativo(long segundosLimite) throws IOException {
         this.segundosLimite = segundosLimite;
@@ -92,6 +98,25 @@ public class LectorHuellaNativo implements AutoCloseable {
         }
     }
 
+    /** Recibe la imagen de cada lectura (desde el hilo que usa el lector). */
+    public void setAlCapturar(Consumer<BufferedImage> alCapturar) {
+        this.alCapturar = alCapturar;
+    }
+
+    private void publicarImagen(Pointer huella) {
+        if (huella == null) return;
+        Pointer imagen = FP.fp_print_get_image(huella); // pertenece a la huella
+        if (imagen == null) return;
+        int ancho = FP.fp_image_get_width(imagen);
+        int alto = FP.fp_image_get_height(imagen);
+        NativeLongByReference largo = new NativeLongByReference();
+        byte[] pixeles = FP.fp_image_get_data(imagen, largo)
+                .getByteArray(0, largo.getValue().intValue());
+        BufferedImage copia = new BufferedImage(ancho, alto, BufferedImage.TYPE_BYTE_GRAY);
+        copia.getRaster().setDataElements(0, 0, ancho, alto, pixeles);
+        alCapturar.accept(copia);
+    }
+
     public synchronized void enrolar(String usuario, Consumer<String> mensajes)
             throws IOException {
         Path destino = ruta(usuario);
@@ -100,9 +125,12 @@ public class LectorHuellaNativo implements AutoCloseable {
         FP.fp_print_set_username(plantilla, usuario);
 
         int total = FP.fp_device_get_nr_enroll_stages(lector);
-        Progreso progreso = (d, etapas, huella, datos, error) -> mensajes.accept(
-                error == null ? "Lectura " + etapas + " de " + total + " correcta"
-                        : "Repite la lectura");
+        Progreso progreso = (d, etapas, huella, datos, error) -> {
+            publicarImagen(huella);
+            mensajes.accept(error == null
+                    ? "Lectura " + etapas + " de " + total + " correcta"
+                    : "Repite la lectura");
+        };
 
         mensajes.accept("Apoya y levanta el índice derecho varias veces");
         PointerByReference error = new PointerByReference();
@@ -143,7 +171,10 @@ public class LectorHuellaNativo implements AutoCloseable {
                 error = new PointerByReference();
                 boolean ok = FP.fp_device_verify_sync(lector, huella, cancelar,
                         null, null, coincide, leida, error);
-                if (leida.getValue() != null) GOBJ.g_object_unref(leida.getValue());
+                if (leida.getValue() != null) {
+                    publicarImagen(leida.getValue());
+                    GOBJ.g_object_unref(leida.getValue());
+                }
                 if (!ok) {
                     // El primer campo de GError es el dominio del error
                     if (error.getValue().getInt(0) != FP.fp_device_retry_quark()) {

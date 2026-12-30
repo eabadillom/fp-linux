@@ -2,6 +2,8 @@
 
 Guía para usar el lector **HID U.are.U 4500** (DigitalPersona, ID USB `05ba:000a`) en Ubuntu 26.04 (amd64) con JDK 8, Maven y Visual Studio Code.
 
+> 💡 Este proyecto está en fase experimental, por lo que debe usarse sólo para uso personal.
+
 ## 1. Comprobar el lector
 
 Conecta el lector y ejecuta:
